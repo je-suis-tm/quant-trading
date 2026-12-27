@@ -17,7 +17,6 @@
 import pandas as pd
 import matplotlib.pyplot as plt
 import numpy as np
-import yfinance
 
 
 # In[2]:
@@ -37,9 +36,9 @@ def shooting_star(data,lower_bound,body_size):
             df['Close']-df['Open']),1,0)
 
     #a candle with a small lower body
-    df['condition3']=np.where(abs(
-        df['Open']-df['Close'])<abs(
-        np.mean(df['Open']-df['Close']))*body_size,1,0)
+    body = df['Open'] - df['Close']
+    prior_mean = body.shift(1).expanding().mean()
+    df['condition3'] = body.abs() < prior_mean.abs() * body_size
 
     #a long upper wick that is at least two times the size of the lower body
     df['condition4']=np.where(
@@ -52,16 +51,10 @@ def shooting_star(data,lower_bound,body_size):
     df['condition6']=np.where(
         df['Close'].shift(1)>=df['Close'].shift(2),1,0)
 
-    #the next candle's high must stay 
-    #below the high of the shooting star 
-    df['condition7']=np.where(
-        df['High'].shift(-1)<=df['High'],1,0)
+    # Confirmation is known only at the close of the following candle.
+    df['condition7'] = df['High'] <= df['High'].shift(1)
+    df['condition8'] = df['Close'] <= df['Close'].shift(1)
 
-    #the next candle's close below 
-    #the close of the shooting star
-    df['condition8']=np.where(
-        df['Close'].shift(-1)<=df['Close'],1,0)
-    
     return df
 
 
@@ -78,41 +71,23 @@ def signal_generation(df,method,
     #get shooting star conditions
     data=method(df,lower_bound,body_size)
 
-    #shooting star should suffice all conditions
-    #in practise,you may find the definition too rigid
-    #its important to relax a bit on the body size
-    data['signals']=data['condition1']*data[
-        'condition2']*data['condition3']*data[
-        'condition4']*data['condition5']*data[
-        'condition6']*data['condition7']*data[
-        'condition8']
+    # Check yesterday's pattern against today's confirmation.
+    pattern = data[['condition1', 'condition2', 'condition3',
+                    'condition4', 'condition5', 'condition6']].all(axis=1)
+    entries = pattern.shift(1, fill_value=False) & data['condition7'] & data['condition8']
+    orders = -entries.to_numpy(dtype=int)
+    closes = data['Close'].to_numpy()
 
-    #shooting star is a short signal
-    data['signals']=-data['signals']
-    
-    #find exit position
-    idxlist=data[data['signals']==-1].index
-    for ind in idxlist:
+    # Each short has its own exit. Net simultaneous orders without
+    # overwriting another entry, and leave unfinished trades open.
+    for entry in np.flatnonzero(entries):
+        expiry = entry + holding_period
+        for day in range(entry + 1, min(expiry + 1, len(data))):
+            if day == expiry or abs(closes[day] / closes[entry] - 1) > stop_threshold:
+                orders[day] += 1
+                break
 
-        #entry point
-        entry_pos=data['Close'].loc[ind]
-
-        stop=False
-        counter=0
-        while not stop:
-            ind+=1
-            counter+=1
-
-            #set stop loss/profit at +-5%
-            if abs(data['Close'].loc[
-                ind]/entry_pos-1)>stop_threshold:
-                stop=True
-                data['signals'].loc[ind]=1
-
-            #set maximum holding period at 7 workdays
-            if counter>=holding_period:
-                stop=True
-                data['signals'].loc[ind]=1
+    data['signals'] = orders
 
     #create positions
     data['positions']=data['signals'].cumsum()
@@ -220,8 +195,8 @@ def plot(data,name):
              data['Close'].loc[data['signals']==-1],
              marker='v',lw=0,c='r',label='short',
              markersize=10)
-    ax2.plot(data.loc[data['signals']==1].index,
-             data['Close'].loc[data['signals']==1],
+    ax2.plot(data.loc[data['signals']>0].index,
+             data['Close'].loc[data['signals']>0],
              marker='^',lw=0,c='g',label='long',
              markersize=10)
 
@@ -239,6 +214,7 @@ def plot(data,name):
 
 
 def main():
+    import yfinance
     
     #initializing
     stdate='2000-01-01'

@@ -45,7 +45,6 @@ Created on Tue Feb  6 11:57:46 2018
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import yfinance as yf
 import statsmodels.api as sm
 
 
@@ -246,33 +245,28 @@ def portfolio(data):
     #initial capital to calculate the actual pnl
     capital0=20000
 
-    #shares to buy of each position
-    #this is no forward bias
-    #just ensure we have enough €€€ to purchase shares when the price peaks
-    positions1=capital0//max(data['asset1'])
-    positions2=capital0//max(data['asset2'])
+    portfolio = pd.DataFrame(index=data.index)
+    for leg in ('1', '2'):
+        price = data['asset' + leg]
+        orders = data['positions' + leg]
+        changes = orders.fillna(0)
+        direction = changes.cumsum()
 
-    #cumsum1 column is created to check the holding of the position
-    data['cumsum1']=data['positions1'].cumsum()
+        # Size at entry (including a direct reversal), then carry those
+        # shares until the next order. Price changes alone never rebalance.
+        trade_price = price.where(changes.ne(0))
+        shares = (direction * (capital0 // trade_price)).ffill().fillna(0)
+        trades = shares - shares.shift(1, fill_value=0)
+        holdings = shares * price
+        cash = capital0 - (trades * price).cumsum()
 
-    #since there are two assets, we calculate each asset separately
-    #in the end we aggregate them into one portfolio
-    portfolio=pd.DataFrame()
-    portfolio['asset1']=data['asset1']
-    portfolio['holdings1']=data['cumsum1']*data['asset1']*positions1
-    portfolio['cash1']=capital0-(data['positions1']*data['asset1']*positions1).cumsum()
-    portfolio['total asset1']=portfolio['holdings1']+portfolio['cash1']
-    portfolio['return1']=portfolio['total asset1'].pct_change()
-    portfolio['positions1']=data['positions1']
-    
-    data['cumsum2']=data['positions2'].cumsum()
-    portfolio['asset2']=data['asset2']
-    portfolio['holdings2']=data['cumsum2']*data['asset2']*positions2
-    portfolio['cash2']=capital0-(data['positions2']*data['asset2']*positions2).cumsum()
-    portfolio['total asset2']=portfolio['holdings2']+portfolio['cash2']
-    portfolio['return2']=portfolio['total asset2'].pct_change()
-    portfolio['positions2']=data['positions2']
- 
+        portfolio['asset' + leg] = price
+        portfolio['holdings' + leg] = holdings
+        portfolio['cash' + leg] = cash
+        portfolio['total asset' + leg] = holdings + cash
+        portfolio['return' + leg] = (holdings + cash).pct_change()
+        portfolio['positions' + leg] = orders
+
     portfolio['z']=data['z']
     portfolio['total asset']=portfolio['total asset1']+portfolio['total asset2']
     portfolio['z upper limit']=data['z upper limit']
@@ -314,6 +308,7 @@ def portfolio(data):
 
 
 def main():
+    import yfinance as yf
     
     #the sample i am using are NVDA and AMD from 2013 to 2014
     stdate='2013-01-01'
